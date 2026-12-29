@@ -5,7 +5,9 @@ from pathlib import Path
 from urllib.parse import quote
 
 import joblib
+import numpy as np
 import streamlit as st
+from PIL import Image
 
 from road_features import load_image, model_input
 
@@ -110,6 +112,29 @@ def load_model():
     return joblib.load(HERE / 'model.joblib')
 
 
+@st.cache_resource(show_spinner=False)
+def load_gate():
+    """The first check: does the picture show a road at all? Returns None when its files are not there."""
+    if not ((HERE / 'road_gate.npz').exists() and (HERE / 'mobilenetv2.onnx').exists()):
+        return None
+    import onnxruntime as ort
+    with np.load(HERE / 'road_gate.npz') as f:
+        gate = {k: f[k] for k in f.files}
+    gate['net'] = ort.InferenceSession(str(HERE / 'mobilenetv2.onnx'), providers=['CPUExecutionProvider'])
+    return gate
+
+
+def is_road(image):
+    gate = load_gate()
+    if gate is None:
+        return True
+    x = np.asarray(image.resize((224, 224), Image.BILINEAR), np.float32) / 255
+    x = (x - np.float32([.485, .456, .406])) / np.float32([.229, .224, .225])
+    look = gate['net'].run(None, {'input': x.transpose(2, 0, 1)[None]})[0][0]
+    score = ((look - gate['mean']) / gate['scale']) @ gate['coef'] + gate['intercept']
+    return float(score) >= float(gate['limit'])
+
+
 def predict(image):
     model = load_model()
     probs = model.predict_proba(model_input(image)[None])[0]
@@ -127,6 +152,7 @@ html("<div class='rd-hero'><div class='rd-title' role='heading' aria-level='1'>W
 start = st.empty()
 start.markdown(loading('App-ka waa la diyaarinayaa...'), unsafe_allow_html=True)
 model = load_model()
+gate = load_gate()
 start.empty()
 
 upload = st.file_uploader('Dooro sawir, ama telefoonka ku qaad mid cusub', type=['jpg', 'jpeg', 'png', 'webp'])
@@ -153,6 +179,7 @@ if source is not None:
         box.empty()
         st.error('Sawirkan lama furi karo. Isku day sawir kale oo JPG ama PNG ah.')
     else:
+        road_seen = is_road(image)
         label, confidence = predict(image)
         if is_new:
             time.sleep(max(0, MIN_LOADING - (time.time() - began)))
@@ -160,7 +187,10 @@ if source is not None:
         box.empty()
         road = ROADS[label]
         texture = {'GOOD': SMOOTH, 'ROUGH': BROKEN, 'SANDY': SAND}[label]
-        if confidence < UNSURE:
+        if not road_seen:
+            title, small, color = 'Sawir aan la aqoon', 'Unknown picture', '#46525b'
+            text = 'Sawirkani waddo uma eka. Soo geli sawir ay waddadu si cad uga muuqato.'
+        elif confidence < UNSURE:
             title, small, color = 'Ma hubo', f"Waxay ugu eg tahay: {road['so']}", '#46525b'
             text = 'Isku day sawir kale oo ay waddadu si cad uga muuqato.'
         else:
@@ -168,7 +198,7 @@ if source is not None:
         left, right = st.columns(2, gap='medium')
         left.image(image)
         with right:
-            html(f"<style>.rd-result .tex {{ background-image:{art(texture)}; }}</style>"
+            html(f"<style>.rd-result .tex {{ background-image:{art(texture)}; display:{'block' if road_seen else 'none'}; }}</style>"
                  f"<div class='rd-result' role='status' style='background:{color}'><div class='tex'></div>"
                  f"<div class='in'><div class='so'>{title}</div><div class='en'>{small}</div></div></div>"
                  f"<div class='rd-text'>{text}</div>")
@@ -179,4 +209,6 @@ html("<div class='rd-model'><div class='h' role='heading' aria-level='2'>Model-k
      "Waxaa lagu tababaray sawirro waddooyin ah oo loo kala saaray saddex nooc.</p>"
      "<p>Marka aad sawir soo geliso, wuxuu eegaa midabka, dusha iyo dillaacyada waddada. Geed kasta wuu codeeyaa, "
      "nooca codadka ugu badan helana waa jawaabta aad aragto.</p>"
-     "<p>Saddexdan nooc oo keliya ayuu yaqaan, markaa soo geli sawir ay waddadu si cad uga muuqato.</p></div>")
+     + ("<p>Marka hore model labaad oo <b>MobileNetV2</b> ku dhisan ayaa hubiya in sawirku waddo yahay. Haddii kale, "
+        "app-ku wuxuu ku siinayaa <b>Sawir aan la aqoon</b>.</p></div>" if gate is not None else
+        "<p>Saddexdan nooc oo keliya ayuu yaqaan, markaa soo geli sawir ay waddadu si cad uga muuqato.</p></div>"))

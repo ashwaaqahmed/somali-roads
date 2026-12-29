@@ -1,6 +1,7 @@
 streamlit
 pillow
 joblib
+onnxruntime
 scikit-learn==1.9.1
 scikit-image==0.26.0
 scipy==1.18.1

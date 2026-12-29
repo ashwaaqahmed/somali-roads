@@ -215,9 +215,4 @@ if source is not None:
                  f"<div class='rd-result' role='status' style='background:{color}'><div class='tex'></div>"
                  f"<div class='in'><div class='so'>{title}</div><div class='en'>{small}</div></div></div>"
                  f"<div class='rd-text'>{text}</div>")
-
-html("<div class='rd-model'><div class='h' role='heading' aria-level='2'>Model-ka go'aanka gaara</div>"
-     "<p>Waa <b>MobileNetV2</b>, shabakad neerfe (neural network) ah oo hore u baratay in ay sawirrada fahamto. "
-     "Waxaa lagu dul dhisay <b>Logistic Regression</b> lagu tababaray sawirro waddooyin ah.</p>"
-     "<p>Marka aad sawir soo geliso, marka hore wuxuu hubinayaa in uu waddo yahay. Haddii kale wuxuu yiraahdaa "
-     "<b>Sawir aan la aqoon</b>. Kadib wuxuu kala saaraa saddex nooc: laami fiican, laami burbursan, iyo bacaad ama carro.</p></div>")
+ 

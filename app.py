@@ -4,12 +4,10 @@ import time
 from pathlib import Path
 from urllib.parse import quote
 
-import joblib
 import numpy as np
+import onnxruntime as ort
 import streamlit as st
-from PIL import Image
-
-from road_features import load_image, model_input
+from PIL import Image, ImageOps
 
 HERE = Path(__file__).parent
 UNSURE = 0.55          # below this the app says that it is not sure
@@ -107,39 +105,56 @@ def loading(text):
             f"<p>{text}</p></div>")
 
 
+def border_box(arr, max_frac=0.15):
+    """Find uniform black/white bars (screenshot bars, frames) around an image. Returns (left, top, right, bottom)."""
+    g = arr.mean(axis=2)
+    h, w = g.shape
+    def is_bar(mean, std):
+        return ((mean < 15) | (mean > 240)) & (std < 3)
+    rows, cols = is_bar(g.mean(1), g.std(1)), is_bar(g.mean(0), g.std(0))
+    def lead(b, limit):
+        n = 0
+        while n < min(len(b), limit) and b[n]:
+            n += 1
+        return n
+    t, b = lead(rows, int(h * max_frac)), lead(rows[::-1], int(h * max_frac))
+    l, r = lead(cols, int(w * max_frac)), lead(cols[::-1], int(w * max_frac))
+    return l, t, w - r, h - b
+
+
+def load_image(source):
+    """Open an uploaded photo the way the notebook cleans it: orientation, RGB, max 1024 px, borders cropped."""
+    with Image.open(source) as im:
+        im.draft('RGB', (1024, 1024))
+        im = ImageOps.exif_transpose(im).convert('RGB')
+    im.thumbnail((1024, 1024))
+    l, t, r, b = border_box(np.array(im))
+    if (l, t, r, b) != (0, 0, im.size[0], im.size[1]) and r - l > 50 and b - t > 50:
+        im = im.crop((l, t, r, b))
+    return im
+
+
 @st.cache_resource(show_spinner=False)
 def load_model():
-    return joblib.load(HERE / 'model.joblib')
-
-
-@st.cache_resource(show_spinner=False)
-def load_gate():
-    """The first check: does the picture show a road at all? Returns None when its files are not there."""
-    if not ((HERE / 'road_gate.npz').exists() and (HERE / 'mobilenetv2.onnx').exists()):
-        return None
-    import onnxruntime as ort
-    with np.load(HERE / 'road_gate.npz') as f:
-        gate = {k: f[k] for k in f.files}
-    gate['net'] = ort.InferenceSession(str(HERE / 'mobilenetv2.onnx'), providers=['CPUExecutionProvider'])
-    return gate
-
-
-def is_road(image):
-    gate = load_gate()
-    if gate is None:
-        return True
-    x = np.asarray(image.resize((224, 224), Image.BILINEAR), np.float32) / 255
-    x = (x - np.float32([.485, .456, .406])) / np.float32([.229, .224, .225])
-    look = gate['net'].run(None, {'input': x.transpose(2, 0, 1)[None]})[0][0]
-    score = ((look - gate['mean']) / gate['scale']) @ gate['coef'] + gate['intercept']
-    return float(score) >= float(gate['limit'])
+    """MobileNetV2 describes the picture; two small classifiers trained on road photos make the decisions."""
+    with np.load(HERE / 'road_model.npz') as f:
+        model = {k: f[k] for k in f.files}
+    model['net'] = ort.InferenceSession(str(HERE / 'mobilenetv2.onnx'), providers=['CPUExecutionProvider'])
+    return model
 
 
 def predict(image):
-    model = load_model()
-    probs = model.predict_proba(model_input(image)[None])[0]
-    best = probs.argmax()
-    return str(model.classes_[best]), float(probs[best])
+    """-> (is it a road?, road type, confidence)"""
+    m = load_model()
+    x = np.asarray(image.resize((224, 224), Image.BILINEAR), np.float32) / 255
+    x = (x - np.float32([.485, .456, .406])) / np.float32([.229, .224, .225])
+    look = m['net'].run(None, {'input': x.transpose(2, 0, 1)[None]})[0][0]
+    road_score = ((look - m['gate_mean']) / m['gate_scale']) @ m['gate_coef'] + m['gate_intercept']
+    z = m['type_coef'] @ ((look - m['type_mean']) / m['type_scale']) + m['type_intercept']
+    probs = np.exp(z - z.max())
+    probs /= probs.sum()
+    best = int(probs.argmax())
+    return bool(road_score >= m['gate_limit']), str(m['classes'][best]), float(probs[best])
 
 
 st.set_page_config(page_title='Xaaladda Waddooyinka Soomaaliya', page_icon='🛣️', layout='centered')
@@ -151,8 +166,7 @@ html("<div class='rd-hero'><div class='rd-title' role='heading' aria-level='1'>W
 
 start = st.empty()
 start.markdown(loading('App-ka waa la diyaarinayaa...'), unsafe_allow_html=True)
-model = load_model()
-gate = load_gate()
+load_model()
 start.empty()
 
 upload = st.file_uploader('Dooro sawir, ama telefoonka ku qaad mid cusub', type=['jpg', 'jpeg', 'png', 'webp'])
@@ -179,8 +193,7 @@ if source is not None:
         box.empty()
         st.error('Sawirkan lama furi karo. Isku day sawir kale oo JPG ama PNG ah.')
     else:
-        road_seen = is_road(image)
-        label, confidence = predict(image)
+        road_seen, label, confidence = predict(image)
         if is_new:
             time.sleep(max(0, MIN_LOADING - (time.time() - began)))
             st.session_state['shown'] = source_id
@@ -203,12 +216,8 @@ if source is not None:
                  f"<div class='in'><div class='so'>{title}</div><div class='en'>{small}</div></div></div>"
                  f"<div class='rd-text'>{text}</div>")
 
-trees = len(model.steps[-1][1].estimators_)
 html("<div class='rd-model'><div class='h' role='heading' aria-level='2'>Model-ka go'aanka gaara</div>"
-     f"<p>Waa <b>Random Forest</b>, model Machine Learning ah oo ka kooban {trees} geed-go'aan (decision trees). "
-     "Waxaa lagu tababaray sawirro waddooyin ah oo loo kala saaray saddex nooc.</p>"
-     "<p>Marka aad sawir soo geliso, wuxuu eegaa midabka, dusha iyo dillaacyada waddada. Geed kasta wuu codeeyaa, "
-     "nooca codadka ugu badan helana waa jawaabta aad aragto.</p>"
-     + ("<p>Marka hore model labaad oo <b>MobileNetV2</b> ku dhisan ayaa hubiya in sawirku waddo yahay. Haddii kale, "
-        "app-ku wuxuu ku siinayaa <b>Sawir aan la aqoon</b>.</p></div>" if gate is not None else
-        "<p>Saddexdan nooc oo keliya ayuu yaqaan, markaa soo geli sawir ay waddadu si cad uga muuqato.</p></div>"))
+     "<p>Waa <b>MobileNetV2</b>, shabakad neerfe (neural network) ah oo hore u baratay in ay sawirrada fahamto. "
+     "Waxaa lagu dul dhisay <b>Logistic Regression</b> lagu tababaray sawirro waddooyin ah.</p>"
+     "<p>Marka aad sawir soo geliso, marka hore wuxuu hubinayaa in uu waddo yahay. Haddii kale wuxuu yiraahdaa "
+     "<b>Sawir aan la aqoon</b>. Kadib wuxuu kala saaraa saddex nooc: laami fiican, laami burbursan, iyo bacaad ama carro.</p></div>")

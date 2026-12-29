@@ -1,0 +1,23 @@
+{
+  "model": "Random Forest",
+  "classes": [
+    "GOOD",
+    "ROUGH",
+    "SANDY"
+  ],
+  "n_train": 2239,
+  "n_test": 365,
+  "val_macro_f1": 0.9488820089439285,
+  "test_accuracy": 0.9452054794520548,
+  "test_macro_f1": 0.9210515450083353,
+  "test_recall": {
+    "GOOD": 0.9884393063583815,
+    "ROUGH": 0.8181818181818182,
+    "SANDY": 0.9245283018867925
+  },
+  "test_support": {
+    "GOOD": 173,
+    "ROUGH": 33,
+    "SANDY": 159
+  }
+}
